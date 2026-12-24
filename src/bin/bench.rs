@@ -18,10 +18,10 @@ fn main() {
     let (root, main, width) = (PathBuf::from(&a[1]), PathBuf::from(&a[2]), a[3].parse::<u32>().unwrap());
     let t = Instant::now(); let mut w = PreviewWorld::new(&root, &main).unwrap(); println!("start-up (fonts)      {:7.1} ms", ms(t));
     let t = Instant::now(); let doc = compile(&w).expect("compiles"); println!("first compile         {:7.1} ms, {} pages, {}", ms(t), doc.pages().len(), rss());
-    let mut each: Vec<f64> = doc.pages().iter().map(|p| { let t = Instant::now(); std::hint::black_box(render::page(p, width)); ms(t) }).collect();
+    let mut each: Vec<f64> = doc.pages().iter().map(|p| { let t = Instant::now(); std::hint::black_box(render::page(p, width, None)); ms(t) }).collect();
     each.sort_by(f64::total_cmp);
     println!("draw one page @{width}px  median {:.1} ms, slowest {:.1} ms", each[each.len() / 2], each.last().unwrap());
-    let t = Instant::now(); let img: Vec<_> = doc.pages().par_iter().map(|p| render::page(p, width)).collect();
+    let t = Instant::now(); let img: Vec<_> = doc.pages().par_iter().map(|p| render::page(p, width, None)).collect();
     println!("draw all pages        {:7.1} ms (all cores), {} MB of pixels, {}", ms(t), img.iter().map(|i| i.2.len()).sum::<usize>() >> 20, rss());
     if let Some(dir) = a.get(4) { std::fs::create_dir_all(dir).unwrap(); for (i, p) in img.iter().enumerate() { std::fs::write(format!("{dir}/{i}-{}x{}.rgba", p.0, p.1), &p.2).unwrap() } return }
     drop(img);
@@ -45,7 +45,7 @@ fn main() {
             let t = Instant::now(); let new: Vec<u128> = doc.pages().par_iter().map(render::fingerprint).collect(); h.push(ms(t));
             let changed: Vec<usize> = (0..new.len()).filter(|&i| prints.get(i) != Some(&new[i])).collect();
             // what must be on screen: the edited page and one neighbour
-            let t = Instant::now(); changed.par_iter().take(2).for_each(|&i| { std::hint::black_box(render::page(&doc.pages()[i], width)); }); d.push(ms(t));
+            let t = Instant::now(); changed.par_iter().take(2).for_each(|&i| { std::hint::black_box(render::page(&doc.pages()[i], width, None)); }); d.push(ms(t));
             tot.push(ms(all)); if ms(all) > 60.0 { slow.push(format!("#{k} {:.0}ms/{}p", ms(all), changed.len())) } n.push(changed.len() as f64); prints = new; comemo::evict(10);
         }
         let q = |v: &mut Vec<f64>| { v.sort_by(f64::total_cmp); format!("{:.0} (max {:.0})", v[v.len() / 2], v[v.len() - 1]) };

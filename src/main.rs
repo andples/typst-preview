@@ -32,6 +32,7 @@ fn watch(file: &str) -> Result<(), String> {
     let (events, inbox) = std::sync::mpsc::channel();
     link::listen(events.clone()).map_err(|e| format!("socket: {e}"))?;
     // opened, then closed: the document, read from disk
+    link::announce(std::slice::from_ref(&root));
     let _ = events.send(Event::Text { path: path.clone(), text, cursor: None });
     let _ = events.send(Event::Closed(path));
     let run = std::thread::Builder::new().stack_size(64 << 20).spawn(move || Engine::new(vec![root], Box::new(ZedCommand)).run(inbox)).unwrap();
@@ -49,5 +50,6 @@ fn main() {
         Some("watch") if args.len() == 2 => watch(&args[1]).map(|_| 0),
         _ => Err("usage: typst-preview lsp | proxy [ARGS] | watch FILE.typ".into()),
     };
+    link::leave();
     std::process::exit(code.unwrap_or_else(|e| { eprintln!("typst-preview: {e}"); 1 }));
 }

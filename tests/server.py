@@ -95,6 +95,6 @@ time.sleep(0.2); check("PDF on save", os.path.exists(dir + "/main.pdf") and open
 while not win.empty(): win.get()
 open(part, "w").write("#let shout(body) = [changed #body]\n"); check("a file changed on disk", take(win, lambda m: m["type"] == "compiled", 4) != {})
 open(part, "w").write("#let shout(body) = panic(\"no\")\n"); check("mistake from another file", take(inbox, lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["diagnostics"], 4) != {})
-check("unknown request answered", "error" in ask("textDocument/rename", {"textDocument": D}))
+check("unknown request answered", "error" in ask("textDocument/foldingRange", {"textDocument": D}))
 r = ask("shutdown", None); note("exit", None); check("stops", p.wait(timeout=5) == 0)
 sys.exit(1 if bad else 0)

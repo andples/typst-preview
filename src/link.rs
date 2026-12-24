@@ -34,19 +34,40 @@ pub fn socket_path() -> PathBuf {
     }
     let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
-    cache.join("typst-preview").join("socket")
+    cache.join("typst-preview/engines").join(format!("{}.sock", std::process::id()))
 }
 
-/// Listen for the window. A newer engine (another Zed project) takes over from an older one:
-/// it asks it to let go, and the window reconnects to whoever listens.
+/// Tell the window which project this engine is for.
+pub fn announce(roots: &[PathBuf]) {
+    let path = socket_path().with_extension("json");
+    let _ = std::fs::write(path, json!({"roots": roots}).to_string());
+}
+
+pub fn leave() {
+    let path = socket_path();
+    let _ = std::fs::remove_file(path.with_extension("json"));
+    let _ = std::fs::remove_file(path);
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists
+    pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+}
+
+/// Listen for the window. Each engine (one for each project in Zed) has its own socket, named
+/// after its process, and the window picks the one for the Zed window in front.
 pub fn listen(events: Sender<Event>) -> std::io::Result<()> {
     let path = socket_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
-    }
-    if let Ok(mut old) = UnixStream::connect(&path) {
-        let _ = writeln!(old, "{}", json!({"type": "takeover"}));
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        if std::env::var_os("TYPST_PREVIEW_SOCKET").is_none() {
+            // left by engines that were killed
+            for f in std::fs::read_dir(dir)?.flatten().map(|f| f.path()) {
+                if f.file_stem().and_then(|s| s.to_str()?.parse().ok()).is_some_and(|pid| !alive(pid)) {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+        }
     }
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
@@ -85,18 +106,32 @@ pub fn send(out: &mut UnixStream, msg: &Value, pixels: &[u8]) -> std::io::Result
 /// Start the window closed, so opening it is instant. Not when it's running, isn't built, or in
 /// tests (which use their own socket).
 pub fn open_window() {
-    let Some(dir) = socket_path().parent().map(PathBuf::from) else { return };
+    let Some(dir) = socket_path().parent().and_then(|p| p.parent()).map(PathBuf::from) else { return };
     let app = dir.join("TypstPreview.app");
     if std::env::var_os("TYPST_PREVIEW_SOCKET").is_some() || !app.exists() {
         return;
     }
-    let running = std::fs::read_to_string(dir.join("pid")).ok().and_then(|pid| {
-        let out = std::process::Command::new("ps").args(["-o", "comm=", "-p", pid.trim()]).output().ok()?;
-        Some(String::from_utf8_lossy(&out.stdout).contains("TypstPreview"))
-    });
-    if running != Some(true) {
+    std::thread::spawn(move || {
+        let pid = std::fs::read_to_string(dir.join("pid")).ok().and_then(|p| p.trim().parse::<i32>().ok());
+        let running = pid.filter(|pid| {
+            let out = std::process::Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output();
+            out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("TypstPreview"))
+        });
+        if let Some(pid) = running {
+            // one from before the last build is replaced
+            let time = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            if time(app.join("Contents/MacOS/TypstPreview")) <= time(dir.join("pid")) {
+                return;
+            }
+            // SAFETY: our own window, checked just above
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            for _ in 0..100 {
+                if !alive(pid) { break }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
         // its own output must not reach ours: that's the editor's
         let _ = std::process::Command::new("open").arg("-g").arg("-a").arg(app).args(["--args", "--hidden"])
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
-    }
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    });
 }

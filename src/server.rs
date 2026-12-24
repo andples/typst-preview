@@ -11,7 +11,7 @@ use typstyle_core::{Config, Typstyle};
 
 use crate::engine::{Ask, Editor, Engine, Event, line_column};
 use crate::link;
-use crate::lsp::{Listener, OURS, Zed, path_of, read, roots, uri_of};
+use crate::lsp::{Listener, OURS, Zed, offset, path_of, read, roots, uri_of};
 
 struct Client(Arc<Zed>);
 
@@ -23,8 +23,24 @@ impl Editor for Client {
         self.0.send(&json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
             "params": {"uri": uri_of(path), "diagnostics": list}}));
     }
+    fn refuse(&self, id: Value, why: &str) {
+        self.0.send(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32803, "message": why}}));
+    }
     fn answer(&self, id: Value, result: Value) {
         self.0.send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    }
+}
+
+/// Whether a label or citation is being typed: `@smi`, `<sec`. Elsewhere there are no suggestions.
+fn naming(text: &str, at: usize) -> bool {
+    let word = |c: char| c.is_alphanumeric() || "-_.:".contains(c);
+    let before = text[..at].trim_end_matches(word);
+    match before.chars().next_back() {
+        // not an e-mail address
+        Some('@') => !before[..before.len() - 1].ends_with(word),
+        // an argument: `#cite(<smi`. After text it would be a new label
+        Some('<') => before[..before.len() - 1].trim_end().ends_with(['(', ',', ':']),
+        _ => false,
     }
 }
 
@@ -78,13 +94,16 @@ pub fn serve() -> std::io::Result<i32> {
             Some("initialize") => {
                 if let Some(inbox) = inbox.take() {
                     let (roots, editor) = (roots(p), Box::new(Client(zed.clone())));
+                    link::announce(&roots);
                     std::thread::Builder::new().stack_size(64 << 20).spawn(move || Engine::new(roots, editor).run(inbox))?;
                     link::open_window();
                 }
                 reply(json!({"serverInfo": {"name": "typst-preview", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {
                     "positionEncoding": "utf-16",
                     "textDocumentSync": {"openClose": true, "change": 2, "save": true},
-                    "documentFormattingProvider": true, "definitionProvider": true, "hoverProvider": true}}));
+                    "documentFormattingProvider": true, "definitionProvider": true, "hoverProvider": true,
+                    "referencesProvider": true, "renameProvider": {"prepareProvider": true}, "documentHighlightProvider": true,
+                    "completionProvider": {"triggerCharacters": ["@", "<"]}}}));
             }
             Some("initialized" | "workspace/didChangeConfiguration") => zed.send(&configure),
             Some("textDocument/formatting") => {
@@ -92,8 +111,27 @@ pub fn serve() -> std::io::Result<i32> {
                 let text = path().and_then(|p: PathBuf| listener.texts.get(&p));
                 reply(text.filter(|_| formats).and_then(|t| format(t, width, tab)).unwrap_or(Value::Null));
             }
-            Some(m @ ("textDocument/definition" | "textDocument/hover")) => {
-                let what = if m.ends_with("hover") { Ask::Hover } else { Ask::Definition };
+            // Zed asks this whenever the cursor moves, which is why we say we can answer it
+            Some("textDocument/documentHighlight") => {
+                if let Some(path) = path() {
+                    let n = |k: &str| p["position"][k].as_u64().unwrap_or(0);
+                    let _ = events.send(Event::Cursor { path, line: n("line"), column: n("character") });
+                }
+                reply(json!([]));
+            }
+            // answered here when it's not a label, so typing never waits for it
+            Some("textDocument/completion") if !path().and_then(|p| listener.texts.get(&p))
+                .is_some_and(|t| naming(t, offset(t, &p["position"], false))) => reply(Value::Null),
+            Some(m @ ("textDocument/definition" | "textDocument/hover" | "textDocument/completion" | "textDocument/references"
+                | "textDocument/prepareRename" | "textDocument/rename")) => {
+                let what = match m.rsplit('/').next() {
+                    Some("definition") => Ask::Definition,
+                    Some("completion") => Ask::Complete,
+                    Some("references") => Ask::References,
+                    Some("prepareRename") => Ask::CanRename,
+                    Some("rename") => Ask::Rename(p["newName"].as_str().unwrap_or("").trim_start_matches(['@', '<']).trim_end_matches('>').to_owned()),
+                    _ => Ask::Hover,
+                };
                 match path() {
                     Some(path) => { let _ = events.send(Event::Ask { id, what, path, position: p["position"].clone() }); }
                     None => reply(Value::Null),
@@ -111,6 +149,13 @@ pub fn serve() -> std::io::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggests_only_labels() {
+        let yes = |t: &str| naming(t, t.len());
+        assert!(yes("see @") && yes("see @smi") && yes("(@sec:in") && yes("#cite(<smi") && yes("#link(<a"));
+        assert!(!yes("some text") && !yes("me@exa") && !yes("= Title <sec") && !yes("$a <b") && !yes("#let x"));
+    }
 
     #[test]
     fn formatting_is_one_small_edit() {

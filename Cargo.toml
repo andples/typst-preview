@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 comemo = "0.5.1"
+image = { version = "0.25", default-features = false }
 libc = "0.2"
 parking_lot = "0.13.0"
 rayon = "1.12.0"

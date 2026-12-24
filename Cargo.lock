@@ -2877,6 +2877,7 @@ name = "typst-preview"
 version = "0.1.0"
 dependencies = [
  "comemo",
+ "image",
  "libc",
  "parking_lot 0.13.0",
  "rayon",

@@ -202,6 +202,7 @@ pub fn proxy(server: &Path, args: &[String]) -> std::io::Result<i32> {
                 && let Some((jump, inbox)) = engine.take()
             {
                 let roots = roots(&msg["params"]);
+                link::announce(&roots);
                 std::thread::Builder::new().stack_size(64 << 20).spawn(move || Engine::new(roots, jump).run(inbox)).unwrap();
             }
             listener.hear(&msg);

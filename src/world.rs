@@ -96,6 +96,11 @@ impl PreviewWorld {
         ids.filter(|id| !unsaved.contains_key(id)).filter_map(|id| loader.disk.resolve(id).ok()).collect()
     }
 
+    /// The project's own files (not packages') the last compile read.
+    pub fn project_files(&mut self) -> Vec<FileId> {
+        self.files.dependencies().1.filter(|id| *id.root() == VirtualRoot::Project).collect()
+    }
+
     pub fn uses(&mut self, path: &Path) -> bool {
         let Some(id) = self.id(path) else { return false };
         self.files.dependencies().1.any(|d| d == id)

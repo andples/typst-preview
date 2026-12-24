@@ -34,6 +34,11 @@ impl PageText {
         t
     }
 
+    /// The same words in the same order.
+    pub fn same_as(&self, o: &Self) -> bool {
+        self.pieces.iter().map(|p| &p.text).eq(o.pieces.iter().map(|p| &p.text))
+    }
+
     fn collect(&mut self, frame: &Frame, ts: Transform) {
         for (pos, item) in frame.items() {
             let ts = ts.pre_concat(Transform::translate(pos.x, pos.y));

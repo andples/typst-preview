@@ -13,13 +13,13 @@ use typst::syntax::{DiagSpan, Side};
 use typst::{World, WorldExt};
 use typst::introspection::PagedPosition;
 use typst::layout::{Abs, Point};
-use typst_ide::{Definition, Jump, Tooltip};
+use typst_ide::{CompletionKind, Definition, Jump, Tooltip};
 use typst_layout::PagedDocument;
 
 use crate::render::{self, Tint};
 use crate::text::{PageText, Rect};
 use crate::world::PreviewWorld;
-use crate::link;
+use crate::{link, map, names};
 
 pub enum Event {
     /// A file's text in the editor, and where the last edit left the cursor (a byte offset).
@@ -32,10 +32,11 @@ pub enum Event {
     /// A question from the editor about a place in a file.
     Ask { id: Value, what: Ask, path: PathBuf, position: Value },
     ExportPdf(bool),
+    /// The cursor moved, without an edit: line and UTF-16 column.
+    Cursor { path: PathBuf, line: u64, column: u64 },
 }
 
-#[derive(Clone, Copy)]
-pub enum Ask { Definition, Hover }
+pub enum Ask { Definition, Hover, Complete, References, CanRename, Rename(String) }
 
 /// What the engine tells the editor.
 pub trait Editor: Send {
@@ -44,6 +45,7 @@ pub trait Editor: Send {
     /// The problems in one file, replacing the last ones (LSP diagnostics).
     fn problems(&self, _path: &Path, _list: Vec<Value>) {}
     fn answer(&self, _id: Value, _result: Value) {}
+    fn refuse(&self, _id: Value, _why: &str) {}
 }
 
 /// Pixels the window keeps at most. The pages nearest the view are kept, so this only matters
@@ -72,6 +74,9 @@ pub struct Engine {
     export: bool,
     saved: bool,
     good: bool,
+    /// Whether the window has the map (src/map.rs) of these pages.
+    mapped: bool,
+    asks: Vec<(Value, Ask, PathBuf, Value)>,
 }
 
 impl Engine {
@@ -80,6 +85,7 @@ impl Engine {
             roots, editor, world: None, open: HashMap::new(), main: None, doc: None, prints: vec![], window: None,
             sent: HashMap::new(), width: 0, view: (0, 0), tint: None, disk: HashMap::new(), cursor: None,
             texts: HashMap::new(), query: String::new(), troubled: HashSet::new(), export: false, saved: false, good: false,
+            mapped: true, asks: vec![],
         }
     }
 
@@ -99,10 +105,7 @@ impl Engine {
             // everything that's waiting, then one compile for all of it
             let mut dirty = false;
             for e in first.into_iter().chain(std::iter::from_fn(|| events.try_recv().ok())) {
-                match self.handle(e) {
-                    Some(d) => dirty |= d,
-                    None => return, // another engine took over
-                }
+                dirty |= self.handle(e);
             }
             if checked.elapsed() > DISK_CHECK {
                 dirty |= self.disk_changed();
@@ -114,12 +117,27 @@ impl Engine {
             if std::mem::take(&mut self.saved) && self.export && self.good {
                 self.write_pdf();
             }
+            // after the compile: a question about what was just typed needs it
+            for (id, what, path, position) in std::mem::take(&mut self.asks) {
+                match self.ask(what, &path, &position) {
+                    Ok(answer) => self.editor.answer(id, answer.unwrap_or(Value::Null)),
+                    Err(why) => self.editor.refuse(id, &why),
+                }
+            }
             self.draw();
+            // last: nothing waits for it
+            if !self.mapped && self.next_pages().is_empty() && self.window.is_some()
+                && let (Some(w), Some(doc)) = (&self.world, &self.doc)
+            {
+                let map = map::of(w, doc);
+                self.tell(&map, &[]);
+                self.mapped = true;
+            }
         }
     }
 
-    /// Whether to compile again. None: stop.
-    fn handle(&mut self, event: Event) -> Option<bool> {
+    /// Whether to compile again.
+    fn handle(&mut self, event: Event) -> bool {
         match event {
             Event::Text { path, text, cursor } => {
                 let opened = self.open.insert(path.clone(), text.clone()).is_none();
@@ -134,47 +152,46 @@ impl Engine {
                 if let Some(at) = cursor {
                     self.cursor = Some((path, at));
                 }
-                Some(true)
+                true
             }
             Event::Closed(path) => {
                 self.open.remove(&path);
                 if let Some(w) = &mut self.world {
                     let _ = w.set_text(&path, None);
                 }
-                Some(true)
+                true
             }
             Event::Saved(path) => {
                 self.saved |= self.main.as_ref() == Some(&path) || self.world.as_mut().is_some_and(|w| w.uses(&path));
-                Some(false)
+                false
             }
             Event::ExportPdf(on) => {
                 self.export = on;
-                Some(false)
+                false
             }
             Event::Ask { id, what, path, position } => {
-                let answer = self.ask(what, &path, &position).unwrap_or(Value::Null);
-                self.editor.answer(id, answer);
-                Some(false)
+                self.asks.push((id, what, path, position));
+                false
+            }
+            Event::Cursor { path, line, column } => {
+                let file = path.display().to_string();
+                self.tell(&json!({"type": "cursor", "file": file, "line": line, "column": column}), &[]);
+                false
             }
             Event::Window(out) => {
                 self.window = Some(out);
                 self.sent.clear();
+                self.mapped = false;
                 // it may have connected just before the document was opened
                 if self.doc.is_none() && let Some(main) = &self.main {
                     let file = main.display().to_string();
                     self.tell(&json!({"type": "opening", "file": file}), &[]);
                 }
                 self.send_layout();
-                Some(false)
+                false
             }
             Event::FromWindow(m) => {
                 match m["type"].as_str().unwrap_or("") {
-                    "takeover" => {
-                        if let Some(w) = self.window.take() {
-                            let _ = w.shutdown(std::net::Shutdown::Both);
-                        }
-                        return None;
-                    }
                     "view" => {
                         let width = m["width"].as_u64().unwrap_or(0).min(8192) as u32;
                         if width != self.width {
@@ -200,7 +217,7 @@ impl Engine {
                     }
                     _ => {}
                 }
-                Some(false)
+                false
             }
         }
     }
@@ -259,6 +276,7 @@ impl Engine {
                 link::set_opening(None);
                 self.prints = doc.pages().par_iter().map(render::fingerprint).collect();
                 self.doc = Some(doc);
+                self.mapped = false;
                 self.texts.retain(|k, _| self.prints.contains(k));
                 self.send_layout();
                 self.follow();
@@ -370,28 +388,100 @@ impl Engine {
         self.tell(&json!({"type": "selection", "text": text, "rects": rects}), &[]);
     }
 
-    fn ask(&mut self, what: Ask, path: &Path, position: &Value) -> Option<Value> {
-        let w = self.world.as_ref()?;
-        let source = w.source(w.id(path)?).ok()?;
+    fn ask(&mut self, what: Ask, path: &Path, position: &Value) -> Result<Option<Value>, String> {
+        let Some(w) = self.world.as_mut() else { return Ok(None) };
+        let files = w.project_files();
+        let w: &PreviewWorld = w;
+        let Some(source) = w.id(path).and_then(|id| w.source(id).ok()) else { return Ok(None) };
         let at = crate::lsp::offset(source.text(), position, false);
         let doc = self.doc.as_ref();
-        [Side::After, Side::Before].into_iter().find_map(|side| match what {
-            Ask::Definition => match typst_ide::definition(w, doc, &source, at, side)? {
+        let sides = [Side::After, Side::Before];
+        Ok(match what {
+            Ask::Definition => sides.into_iter().find_map(|side| match typst_ide::definition(w, doc, &source, at, side)? {
                 Definition::Span(span) => location(w, span),
                 Definition::File(id) => {
                     let zero = json!({"line": 0, "character": 0});
                     Some(json!({"uri": crate::lsp::uri_of(&w.path(id)?), "range": {"start": zero, "end": zero}}))
                 }
                 Definition::Std(_) => None,
-            },
-            Ask::Hover => {
+            }),
+            Ask::Hover => sides.into_iter().find_map(|side| {
                 let text = match typst_ide::tooltip(w, doc, &source, at, side)? {
                     Tooltip::Text(t) => t.to_string(),
                     Tooltip::Code(c) => format!("```typc\n{c}\n```"),
                 };
                 Some(json!({"contents": {"kind": "markdown", "value": text}}))
+            }),
+            Ask::Complete => typst_ide::autocomplete(w, doc, &source, at, false).map(|(from, list)| {
+                let place = |i| { let (line, character) = line_column(source.text(), i); json!({"line": line, "character": character}) };
+                let range = json!({"start": place(from), "end": place(at)});
+                list.into_iter().filter(|c| c.kind == CompletionKind::Label).map(|c| json!({
+                    "label": c.label.as_str(), "kind": 18, "detail": c.detail.as_deref(), "filterText": c.label.as_str(),
+                    "textEdit": {"range": range, "newText": c.apply.as_deref().unwrap_or(&c.label)},
+                })).collect()
+            }),
+            Ask::References => names::find(w, doc, &files, &source, at)
+                .map(|f| f.spots.iter().filter_map(|s| spot(w, s)).collect()),
+            Ask::CanRename => names::find(w, doc, &files, &source, at).and_then(|f| Some(spot(w, &f.here)?["range"].clone())),
+            Ask::Rename(new) => {
+                if !self.good {
+                    return Err("fix the document's errors first: with them, uses could be missed".into());
+                }
+                let found = names::find(w, doc, &files, &source, at).ok_or("nothing to rename here")?;
+                if let Some(why) = found.refuse(&new, w, &files) {
+                    return Err(why);
+                }
+                self.try_rename(&found, &new)?;
+                let w = self.world.as_ref().ok_or("no document")?;
+                let mut changes = serde_json::Map::new();
+                for s in &found.spots {
+                    let at = spot(w, s).ok_or("a file can't be read")?;
+                    changes.entry(at["uri"].as_str().unwrap_or("").to_owned()).or_insert_with(|| json!([])).as_array_mut().unwrap()
+                        .push(json!({"range": at["range"], "newText": new}));
+                }
+                Some(json!({"changes": changes}))
             }
         })
+    }
+
+    /// Compile with the names changed, in memory only: a rename must leave the pages saying the
+    /// same.
+    fn try_rename(&mut self, found: &names::Found, new: &str) -> Result<(), String> {
+        let (Some(w), Some(doc)) = (&mut self.world, &self.doc) else { return Err("no document".into()) };
+        let mut files: HashMap<_, Vec<_>> = HashMap::new();
+        for s in &found.spots {
+            files.entry(s.file).or_default().push((s.from, s.to));
+        }
+        let mut before = vec![];
+        for (id, mut spots) in files {
+            let path = w.path(id).ok_or("a file can't be found")?;
+            let bytes = w.file(id).map_err(|e| e.to_string())?;
+            let mut text = bytes.as_str().map_err(|e| e.to_string())?.to_owned();
+            spots.sort();
+            for (a, b) in spots.into_iter().rev() {
+                text.replace_range(a..b, new);
+            }
+            before.push((path, text));
+        }
+        for (path, text) in &before {
+            w.set_text(path, Some(text.clone()))?;
+        }
+        w.refresh();
+        let world: &PreviewWorld = w;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| typst::compile::<PagedDocument>(world).output));
+        let same = match &result {
+            Ok(Ok(d)) => d.pages().len() == doc.pages().len()
+                && d.pages().par_iter().zip(doc.pages()).all(|(a, b)| PageText::new(&a.frame).same_as(&PageText::new(&b.frame))),
+            _ => false,
+        };
+        // as it was, compiled again so the world knows its files
+        for (path, _) in &before {
+            w.set_text(path, self.open.get(path).cloned())?;
+        }
+        w.refresh();
+        let world: &PreviewWorld = w;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| typst::compile::<PagedDocument>(world).output));
+        if same { Ok(()) } else { Err(format!("renaming to “{new}” would change or break the document, so nothing was renamed")) }
     }
 
     /// Next to the source, on its own thread: a PDF takes longer than a preview.
@@ -439,8 +529,7 @@ impl Engine {
         let pages = self.next_pages();
         let Some(doc) = self.doc.take() else { return };
         let drawn: Vec<_> = pages.par_iter().map(|&i| {
-            let (w, h, mut px) = render::page(&doc.pages()[i], self.width);
-            render::finish(&mut px, self.tint.as_ref());
+            let (w, h, px) = render::page(&doc.pages()[i], self.width, self.tint.as_ref());
             (i, w, h, px)
         }).collect();
         self.doc = Some(doc);
@@ -487,6 +576,13 @@ pub fn line_column(text: &str, at: usize) -> (usize, usize) {
     let before = &text[..text.floor_char_boundary(at)];
     let start = before.rfind('\n').map_or(0, |i| i + 1);
     (before.matches('\n').count(), before[start..].encode_utf16().count())
+}
+
+fn spot(w: &PreviewWorld, s: &names::Spot) -> Option<Value> {
+    let bytes = w.file(s.file).ok()?;
+    let text = bytes.as_str().ok()?;
+    let at = |i| { let (line, character) = line_column(text, i); json!({"line": line, "character": character}) };
+    Some(json!({"uri": crate::lsp::uri_of(&w.path(s.file)?), "range": {"start": at(s.from), "end": at(s.to)}}))
 }
 
 /// Where a span is, as an LSP location. None in a package or a file that isn't text.
