@@ -50,8 +50,22 @@ pub trait Editor: Send {
 
 /// Pixels the window keeps at most. The pages nearest the view are kept, so this only matters
 /// in long documents.
-const KEEP_BYTES: usize = 450 << 20;
+const KEEP_BYTES: usize = 1500 << 20;
 const DISK_CHECK: Duration = Duration::from_millis(700);
+
+struct Detail { id: u64, width: u32, parts: Vec<(usize, [u32; 4])>, sent: Vec<u128> }
+
+impl Detail {
+    fn read(m: &Value) -> Option<Self> {
+        let width = m["width"].as_u64().filter(|w| (1..=40_000).contains(w))? as u32;
+        let parts = m["parts"].as_array()?.iter().take(8).filter_map(|p| {
+            let n = |i: usize| p[i].as_u64().and_then(|v| u32::try_from(v).ok());
+            let part = [n(1)?, n(2)?, n(3)?, n(4)?];
+            ((1..=8192).contains(&part[2]) && (1..=8192).contains(&part[3])).then_some((n(0)? as usize, part))
+        }).collect();
+        Some(Self { id: m["id"].as_u64()?, width, parts, sent: vec![] })
+    }
+}
 
 pub struct Engine {
     pub roots: Vec<PathBuf>,
@@ -65,6 +79,8 @@ pub struct Engine {
     sent: HashMap<usize, u128>,
     width: u32,
     view: (usize, usize),
+    /// Zoomed in: the parts on view, drawn sharp over the whole pages.
+    detail: Option<Detail>,
     tint: Option<Tint>,
     disk: HashMap<PathBuf, Option<SystemTime>>,
     cursor: Option<(PathBuf, usize)>,
@@ -83,7 +99,7 @@ impl Engine {
     pub fn new(roots: Vec<PathBuf>, editor: Box<dyn Editor>) -> Self {
         Self {
             roots, editor, world: None, open: HashMap::new(), main: None, doc: None, prints: vec![], window: None,
-            sent: HashMap::new(), width: 0, view: (0, 0), tint: None, disk: HashMap::new(), cursor: None,
+            sent: HashMap::new(), width: 0, view: (0, 0), detail: None, tint: None, disk: HashMap::new(), cursor: None,
             texts: HashMap::new(), query: String::new(), troubled: HashSet::new(), export: false, saved: false, good: false,
             mapped: true, asks: vec![],
         }
@@ -180,6 +196,7 @@ impl Engine {
             }
             Event::Window(out) => {
                 self.window = Some(out);
+                self.detail = None;
                 self.sent.clear();
                 self.mapped = false;
                 // it may have connected just before the document was opened
@@ -200,7 +217,11 @@ impl Engine {
                         }
                         self.view = (m["first"].as_u64().unwrap_or(0) as usize, m["last"].as_u64().unwrap_or(0) as usize);
                     }
+                    "detail" => self.detail = Detail::read(&m),
                     "theme" => {
+                        if let Some(d) = &mut self.detail {
+                            d.sent.clear();
+                        }
                         self.tint = Tint::new(m["bg"].as_str().unwrap_or(""), m["fg"].as_str().unwrap_or(""));
                         self.sent.clear();
                     }
@@ -525,7 +546,26 @@ impl Engine {
         todo.into_iter().take(if on_view > 0 { on_view } else { 8 }).collect()
     }
 
+    /// The sharp parts, all in one go, so the window can swap them for the old ones at once.
+    fn draw_detail(&mut self) {
+        let (Some(d), Some(doc)) = (&mut self.detail, &self.doc) else { return };
+        let prints: Vec<u128> = d.parts.iter().map(|(i, _)| self.prints.get(*i).copied().unwrap_or(0)).collect();
+        if d.sent == prints || self.window.is_none() {
+            return;
+        }
+        d.sent = prints;
+        let drawn: Vec<_> = d.parts.par_iter().filter_map(|(i, part)| {
+            Some((*i, *part, render::part(doc.pages().get(*i)?, d.width, *part, self.tint.as_ref())))
+        }).collect();
+        let (id, width, count) = (d.id, d.width, drawn.len());
+        for (i, [x, y, ..], (w, h, px)) in drawn {
+            self.tell(&json!({"type": "detail", "id": id, "of": count, "page": i, "full": width, "x": x, "y": y,
+                "width": w, "height": h, "bytes": px.len()}), &px);
+        }
+    }
+
     fn draw(&mut self) {
+        self.draw_detail();
         let pages = self.next_pages();
         let Some(doc) = self.doc.take() else { return };
         let drawn: Vec<_> = pages.par_iter().map(|&i| {

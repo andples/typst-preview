@@ -99,8 +99,26 @@ pub fn listen(events: Sender<Event>) -> std::io::Result<()> {
 }
 
 pub fn send(out: &mut UnixStream, msg: &Value, pixels: &[u8]) -> std::io::Result<()> {
-    out.write_all(format!("{msg}\n").as_bytes())?;
-    out.write_all(pixels)
+    let head = format!("{msg}\n");
+    let done = [head.as_bytes(), pixels].into_iter().try_for_each(|mut left| {
+        while !left.is_empty() {
+            match out.write(left) {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(n) => left = &left[n..],
+                // the system is short of buffers for a moment: not the window's fault
+                Err(e) if e.raw_os_error() == Some(libc::ENOBUFS) || e.kind() == std::io::ErrorKind::Interrupted => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    });
+    if done.is_err() {
+        // half a message may have gone out: the window starts again with a new connection
+        let _ = out.shutdown(std::net::Shutdown::Both);
+    }
+    done
 }
 
 /// Start the window closed, so opening it is instant. Not when it's running, isn't built, or in

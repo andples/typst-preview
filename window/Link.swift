@@ -21,19 +21,30 @@ func spread(_ p: IOSurface) {
 }
 
 final class Link {
-  let path: String
+  private var path: String?
   var onMessage: ([String: Any], IOSurface?) -> Void = { _, _ in }
   var onConnect: (Bool) -> Void = { _ in }
   private var fd: Int32 = -1
   private let lock = NSLock()
 
-  init(path: String) { self.path = path }
+  init(path: String? = nil) { self.path = path }
+
+  /// Another engine, or none.
+  func use(_ p: String?) {
+    lock.withLock {
+      if p == path { return }
+      path = p
+      if fd >= 0 { shutdown(fd, SHUT_RDWR) }
+    }
+  }
 
   func start() {
     Thread.detachNewThread { [self] in
       while true {
+        let at = lock.withLock { path }
         if let s = open() {
           lock.withLock { fd = s }
+          if lock.withLock({ path }) != at { shutdown(s, SHUT_RDWR) }  // it changed meanwhile
           DispatchQueue.main.async { self.onConnect(true) }
           read(s)
           lock.withLock { fd = -1 }
@@ -55,6 +66,7 @@ final class Link {
   }
 
   private func open() -> Int32? {
+    guard let path = lock.withLock({ path }) else { return nil }
     let s = socket(AF_UNIX, SOCK_STREAM, 0)
     guard s >= 0 else { return nil }
     var on: Int32 = 1

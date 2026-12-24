@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# update            the newest Typst: built and tested in a copy, and only used if every test passes
+# update --check    only say whether there's a newer one
+# update --rebuild  the same with the versions as they are (after changing the code)
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+have=$(sed -n 's/^typst = "\(.*\)"/\1/p' "$here/Cargo.toml")
+newest() { cargo info --registry crates-io "$1" 2>/dev/null | sed -n 's/^version: \([0-9.]*\).*/\1/p' | head -n 1; }
+if [ "${1:-}" != --rebuild ]; then
+  # `cargo info` in the project's folder shows the version in use: ask from elsewhere
+  new=$(cd / && newest typst)
+  [ -n "$new" ] || { echo "update: can't reach crates.io" >&2; exit 1; }
+  if [ "$new" = "$have" ]; then echo "Typst $have is the newest."; exit 0; fi
+  echo "Typst $new is out (this uses $have)."
+  [ "${1:-}" = --check ] && exit 0
+fi
+copy=$(mktemp -d "${TMPDIR:-/tmp}/typst-preview.XXXXXX")
+trap 'rm -rf "$copy"' EXIT
+(cd "$here" && tar cf - --exclude target --exclude .git .) | (cd "$copy" && tar xf -)
+if [ "${1:-}" != --rebuild ]; then
+  style=$(cd / && newest typstyle-core)
+  sed -e "s/^\(typst[a-z-]* = \)\"$have\"/\1\"$new\"/" -e "s/^\(typst[a-z-]* = { version = \)\"$have\"/\1\"$new\"/" \
+    -e "s/^\(typstyle-core = \)\"[0-9.]*\"/\1\"${style:?}\"/" "$here/Cargo.toml" > "$copy/Cargo.toml"
+fi
+echo "Building and testing (a few minutes)"
+export CARGO_TARGET_DIR="$here/target/update"
+fail() { echo "update: $1; nothing was changed" >&2; exit 1; }
+(cd "$copy" && cargo build --release --quiet) || fail "it doesn't build with these versions (the code needs changing)"
+(cd "$copy" && cargo test --release --quiet --lib) || fail "a test failed"
+eng=$CARGO_TARGET_DIR/release/typst-preview
+for t in server names; do python3 "$copy/tests/$t.py" "$eng" || fail "tests/$t.py failed"; done
+cp "$copy/Cargo.toml" "$copy/Cargo.lock" "$here/"
+if [ -e "${XDG_CACHE_HOME:-$HOME/.cache}/typst-preview/on" ]; then "$here/switch" on; else "$here/preview" --build; fi
+echo "Done. In Zed: 'editor: restart language server', or it's used the next time Zed starts."

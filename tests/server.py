@@ -20,7 +20,8 @@ TEXT = """#import "part.typ": shout
 #lorem(120) Incomprehensibilities notwithstanding internationalization.
 """
 open(main, "w").write(TEXT); open(part, "w").write("#let shout(body) = upper(body)\n")
-p = subprocess.Popen([here + "/target/release/typst-preview", "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, TYPST_PREVIEW_SOCKET=sock))
+eng = sys.argv[1] if sys.argv[1:] else here + "/target/release/typst-preview"
+p = subprocess.Popen([eng, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, TYPST_PREVIEW_SOCKET=sock))
 def raw(m):
     b = json.dumps(m).encode(); p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(b) + b); p.stdin.flush()
 def note(method, params): raw({"jsonrpc": "2.0", "method": method, "params": params})

@@ -6,7 +6,7 @@
 import AppKit
 
 let cacheDir = (ProcessInfo.processInfo.environment["XDG_CACHE_HOME"] ?? NSHomeDirectory() + "/.cache") + "/typst-preview"
-let socketPath = ProcessInfo.processInfo.environment["TYPST_PREVIEW_SOCKET"] ?? cacheDir + "/socket"
+let fixedSocket = ProcessInfo.processInfo.environment["TYPST_PREVIEW_SOCKET"]  // for tests
 let zedID = "dev.zed.Zed"
 // where bin/typst-preview-window finds the running window to signal it
 let pidFile = cacheDir + "/pid"
@@ -131,9 +131,25 @@ func axTitle(_ win: AXUIElement) -> String? {
   return t as? String
 }
 
+/// The file a Zed window has in front. Zed tells macOS its path.
+func axFile(_ win: AXUIElement) -> String? {
+  var d: CFTypeRef?
+  AXUIElementCopyAttributeValue(win, kAXDocumentAttribute as CFString, &d)
+  guard let s = d as? String, !s.isEmpty else { return nil }
+  return s.hasPrefix("file:") ? URL(string: s)?.path : s
+}
+
+/// Whether a Zed window has a Typst file in front.
+func onTypst(_ win: AXUIElement) -> Bool {
+  axFile(win)?.hasSuffix(".typ") ?? axTitle(win)?.hasSuffix(".typ") ?? false
+}
+
 final class Delegate: NSObject, NSApplicationDelegate {
+  let zedView = ZedView()
+  var engine: String?
+  var moving: AXUIElement?  // a Zed window just come to the front, to move beside
   var pane: Pane!
-  let link = Link(path: socketPath)
+  let link = Link(path: fixedSocket)
   var pages: Pages!
   // closed with `space p`: hidden but kept loaded, so opening again is instant
   var closedSince: Date?
@@ -191,12 +207,22 @@ final class Delegate: NSObject, NSApplicationDelegate {
       self.showLive(on)
     }
 
+    let off = cacheDir + "/follow-off"  // kept between runs
+    pages.following = !FileManager.default.fileExists(atPath: off)
+    pages.onFollowing = { on in
+      if on { try? FileManager.default.removeItem(atPath: off) } else { FileManager.default.createFile(atPath: off, contents: nil) }
+    }
+    pages.zedTop = { [unowned self] f in self.zedView.top(of: f) }
+    zedView.onScroll = { [unowned self] t in if self.closedSince == nil { self.pages.zedScrolled(t) } }
+    zedView.watch(true)
+
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let menu = NSMenu()
     menu.addItem(NSMenuItem(title: "Quit Preview", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
     status.menu = menu
     showLive(true)
     followTheme()  // first: kept pages are only shown in the same colours
+    pickEngine()
     link.start()
 
     // SIGTERM: close properly, widening Zed back. SIGUSR1 (the script again): toggle.
@@ -228,7 +254,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
       NotificationCenter.default.addObserver(forName: name, object: pane, queue: .main) { [unowned self] _ in
         self.pages.layer?.borderWidth = on ? 2 : 0
         self.pages.layer?.borderColor = NSColor(hex: self.theme?.fg ?? "#888888")?.withAlphaComponent(0.33).cgColor
-        if !on { self.pages.release(); self.pages.closeSearch(keep: true) }
+        if !on { self.pages.release(); self.pages.closeSearch(keep: true); self.pages.closeOverlay() }
       }
     }
 
@@ -268,7 +294,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     if closedSince != nil {  // reopen: already loaded, just show it again
       closedSince = nil
       // where it will go, before the slower part (resizing Zed, AeroSpace)
-      if zedWindow().flatMap(axTitle)?.hasSuffix(".typ") == true { preplace(); setShown(true); CATransaction.flush() }
+      if zedWindow().map(onTypst) == true { preplace(); setShown(true); CATransaction.flush() }
       status.isVisible = true
       layout()
       update()
@@ -470,8 +496,25 @@ final class Delegate: NSObject, NSApplicationDelegate {
     // tell: assume yes)
     var typst = true
     if let front = zedWindow() {
-      let mine = besideZed.map { CFEqual($0, front) } ?? true
-      typst = mine && (axTitle(front)?.hasSuffix(".typ") ?? false)
+      let mine = besideZed.map { CFEqual($0, front) } ?? true, typ = onTypst(front)
+      typst = mine && typ
+      if typ, let file = axFile(front) {
+        pickEngine(file)
+        pages.zedShows(file)
+      }
+      // another Zed window with a Typst file: move beside that one, once it's stayed in front
+      if !mine, typ, zedActive, placedBesideZed {
+        if let m = moving, CFEqual(m, front) { return }
+        moving = front
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+          guard let self, let m = self.moving else { return }
+          self.moving = nil
+          guard self.closedSince == nil, let now = zedWindow(), CFEqual(m, now), onTypst(now) else { return }
+          self.widenZed()
+          self.layout()
+          self.update()
+        }
+      }
     }
 
     if zedActive && typst {
@@ -537,7 +580,13 @@ final class Delegate: NSObject, NSApplicationDelegate {
   // Quit once the engine (so Zed's Typst support) has been gone a while
   var connected = false
   var problem: String? { didSet { showLive(connected) } }  // why the pages aren't up to date
+  func pickEngine(_ file: String? = zedWindow().flatMap(axFile)) {
+    if fixedSocket != nil { return }
+    let e = Engine.pick(Engine.all(), file: file, now: engine)?.socket
+    if e != engine { engine = e; link.use(e) }
+  }
   func checkEngine() {
+    pickEngine()
     offline = connected ? 0 : offline + 1
     if offline >= quitAfterOffline { NSApp.terminate(nil) }
   }

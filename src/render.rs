@@ -2,8 +2,9 @@
 use std::collections::HashMap;
 
 use parking_lot::Mutex;
+use rayon::prelude::*;
 use typst::foundations::Smart;
-use typst::layout::{Frame, FrameItem};
+use typst::layout::{Frame, FrameItem, Point, Size};
 use typst::utils::{Scalar, hash128};
 use typst::visualize::{Color, Geometry, Image, ImageKind, Paint};
 use typst_layout::Page;
@@ -12,6 +13,20 @@ use typst_render::RenderOptions;
 /// Changes only when what's on the page does.
 pub fn fingerprint(page: &Page) -> u128 {
     hash128(page)
+}
+
+/// Part of a page, `width` pixels wide if it were whole: what's on view when zoomed in.
+pub fn part(page: &Page, width: u32, [x, y, w, h]: [u32; 4], tint: Option<&Tint>) -> (u32, u32, Vec<u8>) {
+    let pt = |px: u32| page.frame.width() * (px as f64 / width as f64);
+    // in bands, one for each core
+    let tall = h.div_ceil(rayon::current_num_threads() as u32).max(64);
+    let bands: Vec<_> = (0..h).step_by(tall as usize).collect::<Vec<_>>().into_par_iter().map(|top| {
+        let mut frame = Frame::hard(Size::new(pt(w), pt(tall.min(h - top))));
+        frame.push_frame(Point::new(-pt(x), -pt(y + top)), page.frame.clone());
+        self::page(&Page { frame, ..page.clone() }, w, tint)
+    }).collect();
+    let high = bands.iter().map(|b| b.1).sum();
+    (w, high, bands.into_iter().map(|b| b.2).collect::<Vec<_>>().concat())
 }
 
 /// A page as BGRA pixels, the order the graphics card takes, `width` pixels wide. Recoloured for
