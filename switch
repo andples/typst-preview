@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# switch on     Zed uses typst-preview: language server and preview, in place of tinymist and LocalView
+# switch off    back to tinymist and LocalView
+# Changes one line of Zed's settings (a copy is kept) and what `typview` runs. Zed restarts its Typst
+# support by itself.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+settings=$HOME/.config/zed/settings.json
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/typst-preview
+old='"~/.local/bin/tinymist-follow"' new='"~/.local/bin/typst-preview"'
+
+swap() {  # FROM TO: in the settings, exactly once
+  n=$(grep -cF "$1" "$settings" || true)
+  if [ "$n" = 0 ] && grep -qF "$2" "$settings"; then return; fi
+  [ "$n" = 1 ] || { echo "switch: expected $1 once in $settings, found it $n times; nothing changed" >&2; exit 1; }
+  cp -p "$settings" "$cache/settings-before-$(date +%Y%m%d-%H%M%S).json"
+  sed "s|$1|$2|" "$settings" > "$cache/settings.new"
+  cat "$cache/settings.new" > "$settings"
+  rm "$cache/settings.new"
+}
+
+case ${1:-} in
+  on)
+    "$here/preview" --build
+    mkdir -p "$HOME/.local/bin"
+    cp "$here/target/release/typst-preview" "$HOME/.local/bin/typst-preview.new"
+    mv -f "$HOME/.local/bin/typst-preview.new" "$HOME/.local/bin/typst-preview"
+    swap "$old" "$new"
+    echo "$here/preview" > "$cache/on"
+    echo "On. macOS asks once for Accessibility access for Typst Preview. Back: $here/switch off" ;;
+  off)
+    mkdir -p "$cache"
+    swap "$new" "$old"
+    rm -f "$cache/on"
+    echo "Off: Zed is back to tinymist and LocalView." ;;
+  *) sed -n '2,3p' "$0"; exit 2 ;;
+esac
