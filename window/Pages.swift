@@ -737,7 +737,7 @@ final class Pages: NSScrollView {
     paint()
   }
 
-  // ── Keys: vim's, as in LocalView ──
+  // ── Keys: vim's ──
   override var acceptsFirstResponder: Bool { true }
   private var prefix = "", leader = false  // g, ], [, m, ', `
   private var count = 0

@@ -31,7 +31,7 @@ PLIST
   # a new file, not written over: replacing a running app's file in place can crash it
   swiftc -O -o "$bin.new" "$here"/window/*.swift
   mv -f "$bin.new" "$bin"
-  # signed as LocalView is, so a rebuild keeps its Accessibility access
+  # with a local certificate if there is one, so a rebuild keeps its Accessibility access
   kc=$HOME/Library/Keychains/localview.keychain-db
   if [ -f "$kc" ] && security unlock-keychain -p localview "$kc" 2>/dev/null; then
     codesign --force --keychain "$kc" -s "LocalView (local)" "$app" 2>/dev/null || codesign --force -s - "$app"

@@ -1,5 +1,4 @@
 // The preview's window: a borderless pane beside Zed, showing the pages the engine draws.
-// Its place beside Zed, AeroSpace handling, theme and closing come from LocalView (dotfiles).
 //
 //   --hidden  start closed (loaded, so opening is instant)   --focus  start with the keyboard
 //   SIGUSR1   open, close, or move to the Zed window in front SIGUSR2  give it the keyboard

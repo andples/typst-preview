@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# switch on     Zed uses typst-preview: language server and preview, in place of tinymist and LocalView
-# switch off    back to tinymist and LocalView
-# Changes one line of Zed's settings (a copy is kept) and what `typview` runs. Zed restarts its Typst
-# support by itself.
+# switch on     build and install it, for Zed to use in place of tinymist
+# switch off    back to tinymist
+# If Zed's settings already name ~/.local/bin/tinymist-follow, that one line is changed (a copy is kept).
+# Otherwise your settings are left alone, and this says what to change.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 settings=$HOME/.config/zed/settings.json
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/typst-preview
 old='"~/.local/bin/tinymist-follow"' new='"~/.local/bin/typst-preview"'
 
+names() { grep -qF "$1" "$settings" 2>/dev/null; }
 swap() {  # FROM TO: in the settings, exactly once
   n=$(grep -cF "$1" "$settings" || true)
   if [ "$n" = 0 ] && grep -qF "$2" "$settings"; then return; fi
@@ -25,13 +26,18 @@ case ${1:-} in
     mkdir -p "$HOME/.local/bin"
     cp "$here/target/release/typst-preview" "$HOME/.local/bin/typst-preview.new"
     mv -f "$HOME/.local/bin/typst-preview.new" "$HOME/.local/bin/typst-preview"
-    swap "$old" "$new"
+    if names "$old"; then swap "$old" "$new"
+    elif ! names "$new"; then
+      echo "Installed. Now add this to $settings (see README.md):"
+      echo '  "lsp": { "tinymist": { "binary": { "path": "~/.local/bin/typst-preview", "arguments": ["lsp"] } } }'
+    fi
     echo "$here/preview" > "$cache/on"
     echo "On. macOS asks once for Accessibility access for Typst Preview. Back: $here/switch off" ;;
   off)
     mkdir -p "$cache"
-    swap "$new" "$old"
     rm -f "$cache/on"
-    echo "Off: Zed is back to tinymist and LocalView." ;;
+    if [ -x "$HOME/.local/bin/tinymist-follow" ]; then swap "$new" "$old"
+    elif names "$new"; then echo "Now remove the \"binary\" entry of \"tinymist\" from $settings."; exit; fi
+    echo "Off: Zed is back to tinymist." ;;
   *) sed -n '2,3p' "$0"; exit 2 ;;
 esac
