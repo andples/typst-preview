@@ -1,0 +1,29 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked --lib
+      - run: ./preview --window "$RUNNER_TEMP/TypstPreview.app"
+      - run: python3 tests/server.py
+      - run: python3 tests/names.py
+      - run: python3 tests/two.py target/release/typst-preview "$RUNNER_TEMP/TypstPreview.app/Contents/MacOS/TypstPreview"

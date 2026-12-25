@@ -32,9 +32,7 @@ pub fn socket_path() -> PathBuf {
     if let Some(p) = std::env::var_os("TYPST_PREVIEW_SOCKET") {
         return p.into();
     }
-    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
-    cache.join("typst-preview/engines").join(format!("{}.sock", std::process::id()))
+    cache_dir().join("engines").join(format!("{}.sock", std::process::id()))
 }
 
 /// Tell the window which project this engine is for.
@@ -121,24 +119,56 @@ pub fn send(out: &mut UnixStream, msg: &Value, pixels: &[u8]) -> std::io::Result
     done
 }
 
+/// `~/.cache/typst-preview`.
+fn cache_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")).join("typst-preview")
+}
+
+/// The window's app: installed with this program (by Homebrew), else the one `./preview` builds.
+fn window_app() -> Option<PathBuf> {
+    let with_this = std::env::current_exe().and_then(std::fs::canonicalize).ok()
+        .and_then(|p| Some(p.parent()?.parent()?.join("TypstPreview.app")));
+    with_this.into_iter().chain([cache_dir().join("TypstPreview.app")]).find(|p| p.exists())
+}
+
+/// The running window's process.
+fn window_process() -> Option<i32> {
+    let pid = std::fs::read_to_string(cache_dir().join("pid")).ok()?.trim().parse::<i32>().ok()?;
+    let out = std::process::Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).contains("TypstPreview").then_some(pid)
+}
+
+fn launch(app: &std::path::Path, args: &[&str]) {
+    // its own output must not reach ours: that's the editor's
+    let _ = std::process::Command::new("open").arg("-g").arg("-a").arg(app).arg("--args").args(args)
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+}
+
+/// What the keys in Zed run: open or close the window, or (`focus`) give it the keyboard.
+pub fn show_window(focus: bool) -> Result<(), String> {
+    if let Some(pid) = window_process() {
+        // SAFETY: our own window, checked just above
+        unsafe { libc::kill(pid, if focus { libc::SIGUSR2 } else { libc::SIGUSR1 }) };
+        return Ok(());
+    }
+    let app = window_app().ok_or("the preview window isn't installed")?;
+    launch(&app, if focus { &["--focus"] } else { &[] });
+    Ok(())
+}
+
 /// Start the window closed, so opening it is instant. Not when it's running, isn't built, or in
 /// tests (which use their own socket).
 pub fn open_window() {
-    let Some(dir) = socket_path().parent().and_then(|p| p.parent()).map(PathBuf::from) else { return };
-    let app = dir.join("TypstPreview.app");
-    if std::env::var_os("TYPST_PREVIEW_SOCKET").is_some() || !app.exists() {
+    if std::env::var_os("TYPST_PREVIEW_SOCKET").is_some() {
         return;
     }
+    let Some(app) = window_app() else { return };
     std::thread::spawn(move || {
-        let pid = std::fs::read_to_string(dir.join("pid")).ok().and_then(|p| p.trim().parse::<i32>().ok());
-        let running = pid.filter(|pid| {
-            let out = std::process::Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output();
-            out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("TypstPreview"))
-        });
-        if let Some(pid) = running {
+        if let Some(pid) = window_process() {
             // one from before the last build is replaced
             let time = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-            if time(app.join("Contents/MacOS/TypstPreview")) <= time(dir.join("pid")) {
+            if time(app.join("Contents/MacOS/TypstPreview")) <= time(cache_dir().join("pid")) {
                 return;
             }
             // SAFETY: our own window, checked just above
@@ -148,8 +178,6 @@ pub fn open_window() {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
-        // its own output must not reach ours: that's the editor's
-        let _ = std::process::Command::new("open").arg("-g").arg("-a").arg(app).args(["--args", "--hidden"])
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        launch(&app, &["--hidden"]);
     });
 }

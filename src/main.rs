@@ -1,4 +1,6 @@
 //! typst-preview lsp               the language server for Zed, with the preview
+//! typst-preview open              open or close the window beside Zed (for a key in Zed)
+//! typst-preview focus             give the window the keyboard, opening it if needed
 //! typst-preview proxy [ARGS]      the preview, with tinymist (run with ARGS) as the language server
 //! typst-preview watch FILE.typ    preview a file as it's saved, without an editor
 use std::path::{Path, PathBuf};
@@ -46,9 +48,12 @@ fn main() {
     }
     let code = match args.first().map(String::as_str) {
         Some("lsp") => server::serve().map_err(|e| e.to_string()),
+        Some("open") => link::show_window(false).map(|_| 0),
+        Some("focus") => link::show_window(true).map(|_| 0),
+        Some("--version") => { println!("typst-preview {}", env!("CARGO_PKG_VERSION")); Ok(0) }
         Some("proxy") => lsp::proxy(&tinymist(), &args[1..]).map_err(|e| format!("can't run tinymist: {e}")),
         Some("watch") if args.len() == 2 => watch(&args[1]).map(|_| 0),
-        _ => Err("usage: typst-preview lsp | proxy [ARGS] | watch FILE.typ".into()),
+        _ => Err("usage: typst-preview lsp | open | focus | proxy [ARGS] | watch FILE.typ".into()),
     };
     link::leave();
     std::process::exit(code.unwrap_or_else(|e| { eprintln!("typst-preview: {e}"); 1 }));

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # preview FILE.typ    show FILE beside Zed, updating when it's saved (Ctrl-C stops it)
 # preview --build     only build
+# preview --window APP    only build the window, as APP
 # preview --zed [--preload | --focus]    what `space p` and `space v` run (see ./switch)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -10,6 +11,10 @@ bin=$app/Contents/MacOS/TypstPreview
 
 build() {
   (cd "$here" && cargo build --release --quiet)
+  window
+}
+
+window() {
   if [ -x "$bin" ] && [ -z "$(find "$here/window" -name '*.swift' -newer "$bin")" ]; then return; fi
   echo "preview: building the window"
   mkdir -p "$app/Contents/MacOS"
@@ -57,7 +62,12 @@ if [ "${1:-}" = --zed ]; then  # no build: it has to be quick
   esac
   exit
 fi
-[ $# -eq 1 ] || { sed -n '2,4p' "$0"; exit 2; }
+if [ "${1:-}" = --window ] && [ $# -eq 2 ]; then
+  app=$2 bin=$2/Contents/MacOS/TypstPreview
+  window
+  exit
+fi
+[ $# -eq 1 ] || { sed -n '2,5p' "$0"; exit 2; }
 build
 case $1 in
   --build) exit 0 ;;
