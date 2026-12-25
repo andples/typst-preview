@@ -480,6 +480,7 @@ final class Pages: NSScrollView {
     settling = done
     zoom = z
     arrange()
+    tell()
     let g = layers[i].frame
     place(NSPoint(x: g.minX + part.x * g.width - p.x, y: g.minY + part.y * g.height - p.y))
     if zoomGoal == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: done) }
@@ -510,13 +511,41 @@ final class Pages: NSScrollView {
     let p = contentView.convert(e.locationInWindow, from: nil)
     return NSPoint(x: p.x - contentView.bounds.minX, y: p.y - contentView.bounds.minY)
   }
-  override func magnify(with e: NSEvent) {
+  override func magnify(with e: NSEvent) { pinch(e.magnification, ended: e.phase == .ended, at: pointer(e)) }
+  private func pinch(_ by: CGFloat, ended: Bool, at p: NSPoint) {
     target = nil
     zoomGoal = nil
+    zoomNow(zoom * (1 + by), at: p)
     // nearly the pane's width: exactly it
-    let z = zoom * (1 + e.magnification)
-    zoomNow(z, at: pointer(e))
-    if e.phase == .ended, abs(zoom - 1) < 0.04 { zoom(to: 1, at: pointer(e)) }
+    if ended, abs(zoom - 1) < 0.04 { zoom(to: 1, at: p) }
+  }
+  /// A gesture macOS gave to the app with the keyboard (Zed), though the pointer is over this.
+  func gesture(_ e: NSEvent) {
+    guard let w = window, w.alphaValue > 0, w.frame.contains(NSEvent.mouseLocation) else { return }
+    let q = contentView.convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+    let p = NSPoint(x: q.x - contentView.bounds.minX, y: q.y - contentView.bounds.minY)
+    if e.type == .smartMagnify { zoom(to: zoom > 1.05 ? 1 : 2, at: p) } else { pinch(e.magnification, ended: e.phase == .ended, at: p) }
+  }
+  /// How far in, shown while zooming.
+  private var told = 0, tally: Overlay?, tallyEnd: DispatchWorkItem?
+  /// Made before it's needed: making it as a pinch starts would drop a frame.
+  private func readyTally() {
+    tally?.removeFromSuperview()
+    tally = Overlay(text("100%"), paper: paper, ink: ink)
+    tally!.place(in: bounds.size, flipped: isFlipped, low: true)
+    tally!.alphaValue = 0
+    told = 0
+    addSubview(tally!)
+  }
+  private func tell() {
+    let now = Int((zoom * 100).rounded())
+    if tally == nil { readyTally() }
+    if now != told { told = now; tally!.set(text("\(now)%")) }
+    if tally!.alphaValue == 0 { tally!.place(in: bounds.size, flipped: isFlipped, low: true); tally!.alphaValue = 1 }
+    tallyEnd?.cancel()
+    let end = DispatchWorkItem { [weak self] in self?.tally?.alphaValue = 0 }
+    tallyEnd = end
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: end)
   }
   /// A double tap with two fingers: in on that place, and out again.
   override func smartMagnify(with e: NSEvent) { zoom(to: zoom > 1.05 ? 1 : 2, at: pointer(e)) }
@@ -536,6 +565,7 @@ final class Pages: NSScrollView {
     if let current { currentColor = soft(current, 0.45) }
     if let edge { accent = edge.withAlphaComponent(1) }
     if !overlays.isEmpty { paint() }
+    readyTally()
     backgroundColor = bg
     sheet.layer?.backgroundColor = bg.cgColor
     still { for l in layers { l.backgroundColor = bg.cgColor } }

@@ -166,6 +166,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
   var live = true
   var signals: [DispatchSourceSignal] = []
   var awake: NSObjectProtocol?
+  var gestures: Any?
+  @objc func zoomIn() { pages.zoomBy(1.25) }
+  @objc func zoomOut() { pages.zoomBy(1 / 1.25) }
+  @objc func zoomFit() { pages.zoomBy(0) }
 
   func applicationDidFinishLaunching(_ note: Notification) {
     // closed, it's an app with nothing on screen: macOS would put it to sleep, and the first
@@ -217,7 +221,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
     zedView.watch(true)
 
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    // a pinch over the pane goes to Zed while Zed has the keyboard: hear of those too
+    gestures = NSEvent.addGlobalMonitorForEvents(matching: [.magnify, .smartMagnify]) { [unowned self] e in
+      if self.shown { self.pages.gesture(e) }
+    }
     let menu = NSMenu()
+    for (title, act) in [("Zoom In", #selector(zoomIn)), ("Zoom Out", #selector(zoomOut)), ("Fit Width", #selector(zoomFit))] {
+      let i = NSMenuItem(title: title, action: act, keyEquivalent: "")
+      i.target = self
+      menu.addItem(i)
+    }
+    menu.addItem(.separator())
     menu.addItem(NSMenuItem(title: "Quit Preview", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
     status.menu = menu
     showLive(true)

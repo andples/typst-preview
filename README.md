@@ -34,7 +34,7 @@ vim's, and `?` lists them:
 - `/` searches (a capital makes it case-sensitive), `n` `N` go through the matches
 - `ma` marks a place, `'a` goes to it, `Ctrl-O` `Ctrl-I` go back and forward, `''` to the last place
 - `Enter` goes to the match, or the middle of the view, in Zed. `Esc`, `q` or `space v` go back to Zed.
-- `+` `-` `=` zoom, `y` copies, `Cmd W` closes, `Cmd Q` quits
+- `+` `-` `=` zoom (or `Cmd` with scroll, or the menu bar icon), `y` copies, `Cmd W` closes, `Cmd Q` quits
 
 With several projects open, the preview goes with the Zed window in front.
 
