@@ -16,20 +16,22 @@ a PDF on each save. It doesn't have tinymist's general autocomplete.
 
 ## Install
 
-Requires macOS 14 or later, Rust 1.92 or later, Swift (`xcode-select --install`) and Zed's Typst
-extension.
+Requires macOS 14 or later and Zed's Typst extension. It builds from source, which takes a few
+minutes.
 
 ```sh
-git clone https://github.com/andples/typst-preview ~/.typst-preview
-~/.typst-preview/switch on
+brew tap andples/tap
+brew trust andples/tap   # needed on Homebrew 6 and later
+brew install andples/tap/typst-preview
 ```
 
-Then tell Zed to use it, in `~/.config/zed/settings.json`:
+Then tell Zed to use it, in `~/.config/zed/settings.json`. On an Intel Mac the path starts with
+`/usr/local` instead of `/opt/homebrew`.
 
 ```json
 "lsp": {
   "tinymist": {
-    "binary": { "path": "~/.local/bin/typst-preview", "arguments": ["lsp"] },
+    "binary": { "path": "/opt/homebrew/bin/typst-preview", "arguments": ["lsp"] },
     "settings": { "exportPdf": "onSave" }
   }
 }
@@ -38,8 +40,8 @@ Then tell Zed to use it, in `~/.config/zed/settings.json`:
 To open it with a key, add these to `~/.config/zed/tasks.json`:
 
 ```json
-{ "label": "Typst preview", "command": "~/.typst-preview/preview --zed", "reveal": "never", "hide": "always" },
-{ "label": "Typst preview: focus", "command": "~/.typst-preview/preview --zed --focus", "reveal": "never", "hide": "always" }
+{ "label": "Typst preview", "command": "typst-preview open", "reveal": "never", "hide": "always" },
+{ "label": "Typst preview: focus", "command": "typst-preview focus", "reveal": "never", "hide": "always" }
 ```
 
 and these to `~/.config/zed/keymap.json`. They are for Zed's vim mode, so choose other keys if you
@@ -58,9 +60,23 @@ don't use it:
 Restart Zed and open a `.typ` file. macOS will ask you to give Typst Preview Accessibility access,
 which it needs to place itself beside Zed.
 
-`./switch off` goes back to tinymist.
+To go back to tinymist, remove the `binary` line.
 
-To preview a file without setting up Zed, run `./preview FILE.typ`. It updates when the file is saved.
+### From a clone
+
+This needs Rust 1.92 or later and Swift (`xcode-select --install`).
+
+```sh
+git clone https://github.com/andples/typst-preview
+cd typst-preview
+./switch on
+```
+
+It installs `typst-preview` into `~/.local/bin`, so use `~/.local/bin/typst-preview` in the Zed settings
+and tasks above.
+
+To preview a file without setting up Zed, run `./preview FILE.typ` in the clone. It updates when the
+file is saved.
 
 ## Keys
 
@@ -86,7 +102,8 @@ To preview a file without setting up Zed, run `./preview FILE.typ`. It updates w
 
 ## Updating
 
-`./update` checks for a new version of Typst, and installs it only if it builds and passes the tests.
+`brew upgrade typst-preview` installs the newest release. In a clone, `./update` checks for a new version
+of Typst, and installs it only if it builds and passes the tests.
 
 ## Limitations
 
